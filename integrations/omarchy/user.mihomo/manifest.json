@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "user.mihomo",
   "name": "Mihomo Status",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "shiningelf",
   "description": "Current Mihomo node and quick manual controls",
   "kinds": ["bar-widget"],

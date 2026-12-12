@@ -17,7 +17,9 @@ BarWidget {
   property string mode: "unknown"
   property bool tunEnabled: false
   property string delay: ""
-  property var nodes: []
+  property var nodeGroups: []
+  property string expandedProviderName: ""
+  property bool providerExpansionTouched: false
   property bool online: false
   property string pendingNode: ""
   property string feedback: ""
@@ -55,11 +57,41 @@ BarWidget {
   function parseNodes(raw) {
     try {
       var values = JSON.parse(String(raw || ""))
-      if (!Array.isArray(values)) throw new Error("Invalid node list")
-      nodes = values.slice(0, 40)
+      var groups = []
+      if (Array.isArray(values)) {
+        groups = [{key: "other", nodes: values}]
+      } else if (values && Array.isArray(values.providers)) {
+        values.providers.slice(0, 20).forEach(function(provider) {
+          if (!provider || typeof provider.name !== "string" || !Array.isArray(provider.nodes)) return
+          var providerNodes = provider.nodes.filter(function(name) { return typeof name === "string" && name.length > 0 }).slice(0, 100)
+          if (providerNodes.length) groups.push({key: "provider:" + provider.name, name: provider.name.slice(0, 120), nodes: providerNodes})
+        })
+        if (Array.isArray(values.other) && values.other.length) {
+          groups.push({key: "other", nodes: values.other.filter(function(name) { return typeof name === "string" && name.length > 0 }).slice(0, 100)})
+        }
+      } else {
+        throw new Error("Invalid provider list")
+      }
+      nodeGroups = groups
+      if (!providerExpansionTouched) expandCurrentProvider()
     } catch (error) {
-      nodes = []
+      nodeGroups = []
     }
+  }
+
+  function expandCurrentProvider() {
+    for (var i = 0; i < nodeGroups.length; i++) {
+      if (nodeGroups[i].nodes.indexOf(currentNode) !== -1) {
+        expandedProviderName = nodeGroups[i].key
+        return
+      }
+    }
+    expandedProviderName = ""
+  }
+
+  function toggleProvider(name) {
+    providerExpansionTouched = true
+    expandedProviderName = expandedProviderName === name ? "" : name
   }
 
   function runControl(args) {
@@ -95,7 +127,7 @@ BarWidget {
 
   Process {
     id: nodesProcess
-    command: ["mihomoctl", "nodes-json"]
+    command: ["mihomoctl", "provider-nodes-json"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.parseNodes(text) }
   }
 
@@ -143,7 +175,11 @@ BarWidget {
       if (mouseButton === Qt.RightButton) Quickshell.execDetached(["mihomoctl", "dashboard"])
       else {
         root.popupOpen = !root.popupOpen
-        if (root.popupOpen) { root.refresh(); root.refreshNodes() }
+        if (root.popupOpen) {
+          root.providerExpansionTouched = false
+          root.refresh()
+          root.refreshNodes()
+        }
       }
     }
   }
@@ -250,56 +286,104 @@ BarWidget {
 
       Flickable {
         width: parent.width
-        height: Math.min(Style.space(190), nodeColumn.implicitHeight)
+        height: Math.min(Style.space(210), nodeColumn.implicitHeight)
         clip: true
         contentHeight: nodeColumn.implicitHeight
         Column {
           id: nodeColumn
           width: parent.width
+          spacing: Style.space(3)
           Repeater {
-            model: root.nodes
-            delegate: Rectangle {
-              required property string modelData
+            model: root.nodeGroups
+            delegate: Column {
+              required property var modelData
               width: nodeColumn.width
-              height: Style.space(30)
-              radius: Style.cornerRadius
-              color: modelData === root.currentNode
-                ? Style.selectedFillFor(root.bar.foreground, Commons.Color.accent)
-                : (modelData === root.pendingNode ? Style.hoverFillFor(root.bar.foreground, Commons.Color.accent) : "transparent")
-              border.width: modelData === root.currentNode ? Style.space(1) : 0
-              border.color: Commons.Color.accent
-              Text {
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(8)
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - Style.space(36)
-                textFormat: Text.PlainText
-                text: root.safeText(modelData).slice(0, 80)
-                color: modelData === root.currentNode
-                  ? Style.selectedStateColor(root.bar.foreground, Commons.Color.accent)
-                  : Commons.Color.popups.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-                font.bold: modelData === root.currentNode
-                elide: Text.ElideRight
+              spacing: Style.space(2)
+
+              Rectangle {
+                width: parent.width
+                height: Style.space(34)
+                radius: Style.cornerRadius
+                color: root.expandedProviderName === modelData.key
+                  ? Style.hoverFillFor(root.bar.foreground, Commons.Color.accent)
+                  : Commons.Color.popups.background
+                border.color: Commons.Color.popups.border
+                Text {
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width - Style.space(112)
+                  textFormat: Text.PlainText
+                  text: modelData.key === "other" ? strings.t("controls.otherNodes") : root.safeText(modelData.name)
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
+                Text {
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: (modelData.nodes.indexOf(root.currentNode) !== -1 ? strings.t("controls.currentProvider") + " · " : "")
+                    + strings.t("controls.providerNodeCount").arg(modelData.nodes.length)
+                    + " · " + (root.expandedProviderName === modelData.key ? "▾" : "▸")
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+                MouseArea {
+                  anchors.fill: parent
+                  onClicked: root.toggleProvider(modelData.key)
+                }
               }
-              Text {
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(8)
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: modelData === root.currentNode
-                  ? "✓ " + strings.t("controls.current")
-                  : (modelData === root.pendingNode ? "… " + strings.t("controls.pending") : "")
-                color: modelData === root.currentNode ? Style.selectedStateColor(root.bar.foreground, Commons.Color.accent) : Commons.Color.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: modelData === root.node
-              }
-              MouseArea {
-                anchors.fill: parent
-                enabled: root.pendingNode === ""
-                onClicked: root.selectNode(modelData)
+
+              Repeater {
+                model: root.expandedProviderName === modelData.key ? modelData.nodes : []
+                delegate: Rectangle {
+                  required property string modelData
+                  width: nodeColumn.width
+                  height: Style.space(30)
+                  radius: Style.cornerRadius
+                  color: modelData === root.currentNode
+                    ? Style.selectedFillFor(root.bar.foreground, Commons.Color.accent)
+                    : (modelData === root.pendingNode ? Style.hoverFillFor(root.bar.foreground, Commons.Color.accent) : "transparent")
+                  border.width: modelData === root.currentNode ? Style.space(1) : 0
+                  border.color: Commons.Color.accent
+                  Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(16)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - Style.space(36)
+                    textFormat: Text.PlainText
+                    text: root.safeText(modelData).slice(0, 100)
+                    color: modelData === root.currentNode
+                      ? Style.selectedStateColor(root.bar.foreground, Commons.Color.accent)
+                      : Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: modelData === root.currentNode
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: modelData === root.currentNode
+                      ? "✓ " + strings.t("controls.current")
+                      : (modelData === root.pendingNode ? "… " + strings.t("controls.pending") : "")
+                    color: modelData === root.currentNode ? Style.selectedStateColor(root.bar.foreground, Commons.Color.accent) : Commons.Color.accent
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    enabled: root.pendingNode === ""
+                    onClicked: root.selectNode(modelData)
+                  }
+                }
               }
             }
           }

@@ -5,7 +5,7 @@ CONFIG_FILE="${MIHOMOCTL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/mihomoctl/con
 API_URL="${MIHOMOCTL_URL:-http://127.0.0.1:9090}"
 GROUP="${MIHOMOCTL_GROUP:-PROXY}"
 TIMEOUT="${MIHOMOCTL_TIMEOUT:-5}"
-VERSION="0.1.1"
+VERSION="0.1.2"
 
 usage() {
   cat <<'USAGE'
@@ -15,6 +15,7 @@ Read-only:
   status                 Show current node, mode, and TUN state
   current                Show selected proxy node
   nodes                  List selectable nodes in the configured group
+  provider-nodes-json    Print nodes grouped by Mihomo subscription provider
   delay                  Check delay for the current node
   waybar                 Print Waybar JSON
   --version              Print the CLI version
@@ -78,6 +79,28 @@ waybar_json() {
   jq -cn --arg text "$text" --arg tooltip "$tooltip" --arg class "$class" '{text:$text,tooltip:$tooltip,class:$class}'
 }
 
+provider_nodes_json() {
+  local p providers
+  p=$(proxy_json)
+  providers=$(api GET /providers/proxies)
+  jq -cn --arg g "$GROUP" --argjson p "$p" --argjson source "$providers" '
+    ($p.proxies[$g].all // []) as $all |
+    [($source.providers // {} | to_entries[]? | {
+      name: .key,
+      nodes: [.value.proxies[]?.name | select(type == "string")]
+    })] as $byProvider |
+    ([$byProvider[].nodes[]] | unique) as $known |
+    {
+      providers: [
+        $byProvider[] as $provider |
+        {name: $provider.name, nodes: [$all[] | select(. as $n | $provider.nodes | index($n))]}
+        | select(.nodes | length > 0)
+      ],
+      other: [$all[] | select(. as $n | $known | index($n) == null)]
+    }
+  '
+}
+
 switch_node() {
   local chosen=$1 payload
   payload=$(jq -cn --arg n "$chosen" '{name:$n}')
@@ -97,6 +120,7 @@ case ${1:-help} in
       '{node:($p.proxies[$g].now // "unknown"), mode:($c.mode // "unknown"), tun:($c.tun.enable // false), delay:($p.proxies[$g].history[-1].delay // null)}' ;;
   nodes) proxy_json | jq -r --arg g "$GROUP" '.proxies[$g].all[]' ;;
   nodes-json) proxy_json | jq -c --arg g "$GROUP" '.proxies[$g].all' ;;
+  provider-nodes-json) provider_nodes_json ;;
   delay) node=${2:-$(selected)}; result=$(node_delay "$node"); jq -r '"\(.delay) ms"' <<<"$result" ;;
   waybar) waybar_json ;;
   dashboard)
