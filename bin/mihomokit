@@ -38,7 +38,7 @@ install_bar_integration() {
   local plugin_source="$KIT_DIR/integrations/omarchy/user.mihomo"
   local plugin_dir="$CONFIG_HOME/omarchy/plugins/user.mihomo"
   local waybar_dir="$CONFIG_HOME/mihomokit/waybar"
-  local backup answer omarchy_cmd
+  local backup answer omarchy_cmd plugin_updated=false
   omarchy_cmd=$(command -v omarchy || true)
   if [[ -z $omarchy_cmd && -x /usr/share/omarchy/bin/omarchy ]]; then
     omarchy_cmd=/usr/share/omarchy/bin/omarchy
@@ -54,21 +54,28 @@ install_bar_integration() {
       backup="$USER_HOME/.local/state/mihomokit/backups/user.mihomo.$(date +%Y%m%d-%H%M%S)"
       cp -a "$plugin_dir" "$backup"
       rm -rf -- "$plugin_dir"
+      plugin_updated=true
     fi
-    if [[ ! -d $plugin_dir ]]; then cp -a "$plugin_source" "$plugin_dir"; fi
+    if [[ ! -d $plugin_dir ]]; then
+      cp -a "$plugin_source" "$plugin_dir"
+      plugin_updated=true
+    fi
     if (( EUID == 0 )); then chown -R "$DESKTOP_USER":"$(id -gn "$DESKTOP_USER")" "$plugin_dir"; fi
     as_desktop_user "$omarchy_cmd" plugin validate "$plugin_dir"
-    as_desktop_user omarchy-shell -q shell rescanPlugins || true
     if ! as_desktop_user "$omarchy_cmd" plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "user.mihomo" and .enabled == true)' >/dev/null; then
       as_desktop_user "$omarchy_cmd" plugin enable user.mihomo --section right || {
         echo "Plugin files are installed for $DESKTOP_USER. In that user's Omarchy session, run: omarchy plugin enable user.mihomo --section right"
         return 0
       }
     fi
-    as_desktop_user omarchy-shell shell reloadPlugins || {
-      echo "Plugin files are updated for $DESKTOP_USER, but the Omarchy shell could not reload them. In that user's session, run: omarchy-shell shell reloadPlugins"
-      return 0
-    }
+    if [[ $plugin_updated == true ]]; then
+      as_desktop_user "$omarchy_cmd" restart shell || {
+        echo "Plugin files are updated for $DESKTOP_USER. In that user's session, run: omarchy restart shell"
+        return 0
+      }
+    else
+      as_desktop_user omarchy-shell -q shell rescanPlugins || true
+    fi
     echo 'Omarchy Mihomo plugin is installed and enabled.'
   elif command -v waybar >/dev/null 2>&1 || pgrep -x waybar >/dev/null 2>&1; then
     mkdir -p "$waybar_dir"

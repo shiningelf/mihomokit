@@ -46,7 +46,7 @@ The API secret is stored in `/etc/mihomo/kit/api-secret` with root-only permissi
 
 ## Desktop integration
 
-On Omarchy, MihomoKit installs `integrations/omarchy/user.mihomo` as a native Quickshell widget and enables it on the right side of the bar. The widget displays the selected node, mode, and TUN state. Its card supports manual node selection grouped by subscription in an accordion: the selected node's subscription opens by default, and other subscriptions stay folded until opened.
+On Omarchy, MihomoKit installs `integrations/omarchy/user.mihomo` as a native Quickshell widget and enables it on the right side of the bar. The widget displays the selected node, mode, and TUN state. Its card supports manual node selection grouped by subscription in an accordion: the selected node's subscription opens by default, and other subscriptions stay folded until opened. When option 4 updates changed plugin files, MihomoKit backs up the existing copy and restarts Omarchy Shell to apply the update.
 
 When Waybar is detected, MihomoKit copies a sample config and stylesheet to `~/.config/mihomokit/waybar`. It does not rewrite the user's Waybar config. Merge the sample module into the active config and add `custom/mihomo` to a module list. The selector uses wofi or rofi if installed, then falls back to a supported terminal with fzf. Other desktop panel integrations are not currently provided, while the CLI remains usable.
 
