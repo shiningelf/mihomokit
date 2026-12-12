@@ -65,6 +65,10 @@ install_bar_integration() {
         return 0
       }
     fi
+    as_desktop_user omarchy-shell shell reloadPlugins || {
+      echo "Plugin files are updated for $DESKTOP_USER, but the Omarchy shell could not reload them. In that user's session, run: omarchy-shell shell reloadPlugins"
+      return 0
+    }
     echo 'Omarchy Mihomo plugin is installed and enabled.'
   elif command -v waybar >/dev/null 2>&1 || pgrep -x waybar >/dev/null 2>&1; then
     mkdir -p "$waybar_dir"
