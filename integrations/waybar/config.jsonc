@@ -1,0 +1,10 @@
+{
+  "custom/mihomo": {
+    "exec": "$HOME/.local/bin/mihomoctl waybar",
+    "return-type": "json",
+    "interval": 5,
+    "on-click": "$HOME/.local/bin/mihomokit-node-selector",
+    "on-click-right": "$HOME/.local/bin/mihomoctl dashboard",
+    "tooltip": true
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "user.mihomo",
+  "name": "Mihomo Status",
+  "version": "1.0.0",
+  "author": "shiningelf",
+  "description": "Current Mihomo node and quick manual controls",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Mihomo",
+    "description": "Proxy status and manual controls",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

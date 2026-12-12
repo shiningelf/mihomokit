@@ -1,0 +1,15 @@
+{
+  "status.offline": "Mihomo 不可用",
+  "status.summary": "模式 %1 · TUN %2",
+  "status.on": "开启",
+  "status.off": "关闭",
+  "controls.mode": "运行模式",
+  "controls.tun": "切换 TUN · 当前 %1",
+  "controls.nodes": "手动选择节点",
+  "controls.current": "当前已选",
+  "controls.pending": "切换中",
+  "controls.switching": "正在切换到 %1…",
+  "controls.selected": "已选择 %1",
+  "controls.switchFailed": "选择 %1 失败",
+  "controls.runtimeNote": "模式和 TUN 设置仅作用于当前运行状态，Mihomo 重启后可能恢复配置中的值。"
+}

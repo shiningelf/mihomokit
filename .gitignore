@@ -1,0 +1,7 @@
+*.tmp
+.env
+config.yaml
+config.local.yaml
+cache.db
+providers/
+*.secret

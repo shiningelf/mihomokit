@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_FILE="${MIHOMOCTL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/mihomoctl/config}"
+API_URL="${MIHOMOCTL_URL:-http://127.0.0.1:9090}"
+GROUP="${MIHOMOCTL_GROUP:-PROXY}"
+TIMEOUT="${MIHOMOCTL_TIMEOUT:-5}"
+VERSION="0.1.0"
+
+usage() {
+  cat <<'USAGE'
+Usage: mihomoctl COMMAND [ARGS]
+
+Read-only:
+  status                 Show current node, mode, and TUN state
+  current                Show selected proxy node
+  nodes                  List selectable nodes in the configured group
+  delay                  Check delay for the current node
+  waybar                 Print Waybar JSON
+  --version              Print the CLI version
+  dashboard              Open the Mihomo dashboard
+
+Interactive/manual:
+  switch [NODE]          Select a node manually (fzf when NODE is omitted)
+  mode [rule|global|direct]
+  tun [on|off]
+
+Mode and TUN commands change runtime API state and may not persist after
+a Mihomo service restart. They do not edit Mihomo's config file.
+USAGE
+}
+
+die() { printf 'mihomoctl: %s\n' "$*" >&2; exit 1; }
+
+case ${1:-help} in
+  help|-h|--help) usage; exit 0 ;;
+  version|--version|-V) printf 'mihomoctl %s\n' "$VERSION"; exit 0 ;;
+esac
+for bin in curl jq; do command -v "$bin" >/dev/null || die "missing dependency: $bin"; done
+[[ -r "$CONFIG_FILE" ]] || die "credentials config missing: $CONFIG_FILE (see README)"
+[[ $(stat -c '%a' "$CONFIG_FILE") == 600 ]] || die "config must have mode 600: chmod 600 '$CONFIG_FILE'"
+# shellcheck source=/dev/null
+source "$CONFIG_FILE"
+: "${MIHOMOCTL_SECRET:?MIHOMOCTL_SECRET is not set in config}"
+[[ "$API_URL" == http://127.0.0.1:* || "$API_URL" == http://localhost:* ]] || die "API URL must use loopback HTTP"
+
+api() {
+  local method=$1 path=$2 body=${3-}
+  if [[ -n "$body" ]]; then
+    curl -qfsS --noproxy '*' --connect-timeout 2 --max-time "$TIMEOUT" \
+      -X "$method" -H "Authorization: Bearer $MIHOMOCTL_SECRET" \
+      -H 'Content-Type: application/json' --data "$body" "$API_URL$path"
+  else
+    curl -qfsS --noproxy '*' --connect-timeout 2 --max-time "$TIMEOUT" \
+      -H "Authorization: Bearer $MIHOMOCTL_SECRET" "$API_URL$path"
+  fi
+}
+proxy_json() { api GET /proxies; }
+selected() { proxy_json | jq -er --arg g "$GROUP" '.proxies[$g].now'; }
+configs() { api GET /configs; }
+node_delay() {
+  local node=$1 encoded
+  encoded=$(jq -rn --arg n "$node" '$n|@uri')
+  api GET "/proxies/$encoded/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000"
+}
+waybar_json() {
+  local p c node mode tun delay text tooltip class
+  p=$(proxy_json) || { printf '{"text":"Mihomo unavailable","class":"offline"}\n'; return 0; }
+  c=$(configs) || { printf '{"text":"Mihomo unavailable","class":"offline"}\n'; return 0; }
+  node=$(jq -r --arg g "$GROUP" '.proxies[$g].now // "unknown"' <<<"$p")
+  mode=$(jq -r '.mode // "unknown"' <<<"$c")
+  tun=$(jq -r 'if .tun.enable == true then "on" else "off" end' <<<"$c")
+  delay=$(jq -r --arg g "$GROUP" '.proxies[$g].history[-1].delay // empty' <<<"$p")
+  text="󰓅 $node · $mode · TUN $tun"
+  [[ -n "$delay" ]] && text+=" · ${delay}ms"
+  tooltip=$(jq -nr --arg n "$node" --arg m "$mode" --arg t "$tun" --arg d "$delay" '"Node: \($n)\nMode: \($m)\nTUN: \($t)" + (if $d == "" then "" else "\nLatency: \($d) ms" end)')
+  class="mihomo-$tun"
+  jq -cn --arg text "$text" --arg tooltip "$tooltip" --arg class "$class" '{text:$text,tooltip:$tooltip,class:$class}'
+}
+
+switch_node() {
+  local chosen=$1 payload
+  payload=$(jq -cn --arg n "$chosen" '{name:$n}')
+  api PUT "/proxies/$GROUP" "$payload" >/dev/null
+  printf 'Selected %s\n' "$chosen"
+}
+
+case ${1:-help} in
+  help|-h|--help) usage ;;
+  current) selected ;;
+  status)
+    cfg=$(configs); printf 'Node: %s\n' "$(selected)"
+    jq -r '"Mode: \(.mode // "unknown")\nTUN: " + (if .tun.enable == true then "on" else "off" end)' <<<"$cfg" ;;
+  status-json)
+    p=$(proxy_json); c=$(configs)
+    jq -cn --arg g "$GROUP" --argjson p "$p" --argjson c "$c" \
+      '{node:($p.proxies[$g].now // "unknown"), mode:($c.mode // "unknown"), tun:($c.tun.enable // false), delay:($p.proxies[$g].history[-1].delay // null)}' ;;
+  nodes) proxy_json | jq -r --arg g "$GROUP" '.proxies[$g].all[]' ;;
+  nodes-json) proxy_json | jq -c --arg g "$GROUP" '.proxies[$g].all' ;;
+  delay) node=${2:-$(selected)}; result=$(node_delay "$node"); jq -r '"\(.delay) ms"' <<<"$result" ;;
+  waybar) waybar_json ;;
+  dashboard)
+    command -v xdg-open >/dev/null || die "xdg-open not found"
+    xdg-open "$API_URL/ui/" >/dev/null 2>&1 & ;;
+  switch)
+    if (($# > 1)); then chosen=$2
+    else
+      command -v fzf >/dev/null || die "fzf is required for interactive selection"
+      chosen=$(nodes | fzf --prompt='Mihomo node> ') || exit 0
+    fi
+    proxy_json | jq -e --arg g "$GROUP" --arg n "$chosen" '.proxies[$g].all | index($n) != null' >/dev/null || die "node is not in group $GROUP"
+    switch_node "$chosen" ;;
+  mode)
+    (($# == 2)) || die "usage: mihomoctl mode rule|global|direct"
+    [[ "$2" == rule || "$2" == global || "$2" == direct ]] || die "mode must be rule, global, or direct"
+    api PATCH /configs "$(jq -cn --arg m "$2" '{mode:$m}')" >/dev/null
+    printf 'Runtime mode set to %s\n' "$2" ;;
+  tun)
+    (($# == 2)) || die "usage: mihomoctl tun on|off"
+    [[ "$2" == on || "$2" == off ]] || die "TUN value must be on or off"
+    api PATCH /configs "$(jq -cn --argjson enabled "$([[ $2 == on ]] && echo true || echo false)" '{tun:{enable:$enabled}}')" >/dev/null
+    printf 'Runtime TUN set to %s\n' "$2" ;;
+  *) usage >&2; exit 2 ;;
+esac

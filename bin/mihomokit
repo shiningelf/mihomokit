@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+KIT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+ADMIN="$KIT_DIR/lib/mihomokit-admin.sh"
+USER_HOME=${HOME:?HOME is not set}
+CONFIG_HOME=${XDG_CONFIG_HOME:-$USER_HOME/.config}
+
+run_admin() {
+  if (( EUID == 0 )); then
+    MIHOMOKIT_TARGET_USER=${SUDO_USER:-} bash "$ADMIN" "$@"
+  else
+    sudo bash "$ADMIN" "$@"
+  fi
+}
+
+die() { printf 'mihomokit: %s\n' "$*" >&2; }
+
+install_bar_integration() {
+  local plugin_source="$KIT_DIR/integrations/omarchy/user.mihomo"
+  local plugin_dir="$CONFIG_HOME/omarchy/plugins/user.mihomo"
+  local waybar_dir="$CONFIG_HOME/mihomokit/waybar"
+  local backup answer
+
+  if command -v omarchy >/dev/null 2>&1 && [[ -d $CONFIG_HOME/omarchy ]]; then
+    mkdir -p "$CONFIG_HOME/omarchy/plugins"
+    if [[ -d $plugin_dir ]] && ! diff -qr "$plugin_source" "$plugin_dir" >/dev/null; then
+      read -r -p 'Existing Mihomo Omarchy plugin differs. Back it up and update it? [y/N]: ' answer
+      [[ $answer == [yY] ]] || { echo 'Existing plugin kept unchanged.'; return 0; }
+      mkdir -p "$USER_HOME/.local/state/mihomokit/backups"
+      backup="$USER_HOME/.local/state/mihomokit/backups/user.mihomo.$(date +%Y%m%d-%H%M%S)"
+      cp -a "$plugin_dir" "$backup"
+      rm -rf -- "$plugin_dir"
+    fi
+    if [[ ! -d $plugin_dir ]]; then cp -a "$plugin_source" "$plugin_dir"; fi
+    omarchy plugin validate "$plugin_dir"
+    if ! omarchy-shell shell listPlugins 2>/dev/null | jq -e 'any(.[]; .id == "user.mihomo" and .enabled == true)' >/dev/null; then
+      omarchy plugin enable user.mihomo --section right || {
+        echo 'Plugin files are installed. When the Omarchy shell is running, enable it with: omarchy plugin enable user.mihomo --section right'
+        return 0
+      }
+    fi
+    echo 'Omarchy Mihomo plugin is installed and enabled.'
+  elif command -v waybar >/dev/null 2>&1 || pgrep -x waybar >/dev/null 2>&1; then
+    mkdir -p "$waybar_dir"
+    cp -a "$KIT_DIR/integrations/waybar/." "$waybar_dir/"
+    printf 'Waybar snippets installed under %s. Merge config.jsonc into your Waybar config and add custom/mihomo to a module list.\n' "$waybar_dir"
+  else
+    echo 'No supported Omarchy or Waybar setup was detected. mihomoctl remains available in the CLI; KDE/GNOME panels are not adapted by this project.'
+  fi
+}
+
+install_cli_user() {
+  run_admin install-cli
+}
+
+show_git_update() {
+  local branch counts answer
+  if ! git -C "$KIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo 'This project copy is not a Git checkout. Clone the MihomoKit repository to use Git updates.'
+    return 0
+  fi
+  if [[ -n $(git -C "$KIT_DIR" status --porcelain) ]]; then
+    echo 'Local project changes are present. Commit or back them up before updating from Git.'
+    git -C "$KIT_DIR" status --short
+    return 0
+  fi
+  branch=$(git -C "$KIT_DIR" branch --show-current)
+  git -C "$KIT_DIR" fetch --quiet origin "$branch"
+  counts=$(git -C "$KIT_DIR" rev-list --left-right --count "HEAD...origin/$branch")
+  if [[ $counts == '0	0' ]]; then
+    echo 'MihomoKit project files are current.'
+    return 0
+  fi
+  printf 'Git checkout status (local commits, remote commits): %s\n' "$counts"
+  read -r -p 'Fast-forward this project to origin now? [y/N]: ' answer
+  [[ $answer == [yY] ]] || return 0
+  git -C "$KIT_DIR" pull --ff-only origin "$branch"
+}
+
+check_project_update() {
+  local branch counts
+  printf 'MihomoKit version: %s\n' "$(<"$KIT_DIR/VERSION")"
+  if ! git -C "$KIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo 'Project Git update: unavailable for this non-Git copy'
+    return 0
+  fi
+  if [[ -n $(git -C "$KIT_DIR" status --porcelain) ]]; then
+    echo 'Project Git update: local modifications need review before updating'
+    return 0
+  fi
+  branch=$(git -C "$KIT_DIR" branch --show-current)
+  git -C "$KIT_DIR" fetch --quiet origin "$branch"
+  counts=$(git -C "$KIT_DIR" rev-list --left-right --count "HEAD...origin/$branch")
+  if [[ $counts == $'0\t0' ]]; then echo 'Project Git update: current'
+  else printf 'Project Git update: %s (local, remote commits)\n' "$counts"; fi
+}
+
+updates_menu() {
+  local action
+  while :; do
+    printf '\nMihomoKit Updates\n1) Check installed versions and service health\n2) Update Mihomo core and GeoIP/GeoSite\n3) Update managed config template\n4) Update MihomoKit CLI and desktop integration from Git\n5) Update Dashboard UI\n6) Update all applicable components\n0) Return\n'
+    read -r -p 'Choose: ' action || return 0
+    case "$action" in
+      1) run_admin check; check_project_update ;;
+      2) run_admin update-core; run_admin update-geo ;;
+      3) run_admin update-template ;;
+      4) show_git_update; install_cli_user; install_bar_integration ;;
+      5) run_admin update-ui ;;
+      6)
+        show_git_update
+        run_admin update-core
+        run_admin update-geo
+        run_admin update-template
+        run_admin update-ui
+        install_cli_user
+        install_bar_integration
+        ;;
+      0) return 0 ;;
+      *) die 'Choose a listed menu item.' ;;
+    esac
+  done
+}
+
+main_menu() {
+  local action
+  while :; do
+    printf '\nMihomoKit\n'
+    printf '1) Install Mihomo base system\n'
+    printf '2) Add or manage subscriptions\n'
+    printf '3) Manage running Mihomo\n'
+    printf '4) Install / repair mihomoctl and bar integration\n'
+    printf '5) Check / update components\n'
+    printf '6) Reset Dashboard / API password\n'
+    printf '7) Uninstall Mihomo\n'
+    printf '0) Exit\n'
+    read -r -p 'Choose: ' action || return 0
+    case "$action" in
+      1) run_admin install ;;
+      2) run_admin subscriptions ;;
+      3) run_admin manage ;;
+      4) install_cli_user; install_bar_integration ;;
+      5) updates_menu ;;
+      6) run_admin reset-password ;;
+      7) run_admin uninstall ;;
+      0) return 0 ;;
+      *) die 'Choose a listed menu item.' ;;
+    esac
+  done
+}
+
+case ${1:-menu} in
+  menu) main_menu ;;
+  install) run_admin install ;;
+  update) updates_menu ;;
+  cli) install_cli_user ;;
+  bar) install_bar_integration ;;
+  reset-password) run_admin reset-password ;;
+  *) main_menu ;;
+esac

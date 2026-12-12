@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+terminal_session=false
+if [[ ${1:-} == --terminal-session ]]; then terminal_session=true; fi
+
+if [[ $terminal_session == false ]]; then
+  if command -v wofi >/dev/null 2>&1; then
+    node=$(mihomoctl nodes | wofi --dmenu --prompt 'Mihomo node') || exit 0
+    [[ -n $node ]] && exec mihomoctl switch "$node"
+    exit 0
+  fi
+  if command -v rofi >/dev/null 2>&1; then
+    node=$(mihomoctl nodes | rofi -dmenu -p 'Mihomo node') || exit 0
+    [[ -n $node ]] && exec mihomoctl switch "$node"
+    exit 0
+  fi
+  if command -v foot >/dev/null 2>&1; then
+    exec foot --title Mihomo-Select "$0" --terminal-session
+  elif command -v kitty >/dev/null 2>&1; then
+    exec kitty --title Mihomo-Select "$0" --terminal-session
+  elif command -v alacritty >/dev/null 2>&1; then
+    exec alacritty --title Mihomo-Select -e "$0" --terminal-session
+  elif command -v wezterm >/dev/null 2>&1; then
+    exec wezterm start --always-new-process --class Mihomo-Select -- "$0" --terminal-session
+  elif command -v ghostty >/dev/null 2>&1; then
+    exec ghostty --title=Mihomo-Select -e "$0" --terminal-session
+  fi
+  command -v notify-send >/dev/null 2>&1 && notify-send 'MihomoKit' 'Install wofi, rofi, or a supported terminal to select a node from Waybar.'
+  exit 1
+fi
+
+command -v fzf >/dev/null 2>&1 || {
+  printf 'fzf is required for terminal-based node selection.\n' >&2
+  read -r -p 'Press Enter to close' _
+  exit 1
+}
+node=$(mihomoctl nodes | fzf --prompt='Mihomo node> ') || exit 0
+[[ -n $node ]] && mihomoctl switch "$node"
+read -r -p 'Press Enter to close' _

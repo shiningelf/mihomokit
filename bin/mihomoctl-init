@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/mihomoctl"
+config_file="$config_dir/config"
+[[ ! -e "$config_file" ]] || { printf 'Already exists: %s\n' "$config_file" >&2; exit 1; }
+mkdir -p "$config_dir"
+chmod 700 "$config_dir"
+umask 077
+read -r -s -p 'Mihomo API secret: ' secret
+printf '\n' >&2
+[[ -n "$secret" ]] || { printf 'Secret cannot be empty\n' >&2; exit 1; }
+printf 'MIHOMOCTL_SECRET=%q\n' "$secret" > "$config_file"
+chmod 600 "$config_file"
+unset secret
+printf 'Created %s with mode 600\n' "$config_file"

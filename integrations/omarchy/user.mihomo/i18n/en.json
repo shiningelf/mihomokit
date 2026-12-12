@@ -1,0 +1,15 @@
+{
+  "status.offline": "Mihomo unavailable",
+  "status.summary": "Mode %1 · TUN %2",
+  "status.on": "on",
+  "status.off": "off",
+  "controls.mode": "Mode",
+  "controls.tun": "Toggle TUN · currently %1",
+  "controls.nodes": "Choose node manually",
+  "controls.current": "CURRENT",
+  "controls.pending": "WAITING",
+  "controls.switching": "Switching to %1…",
+  "controls.selected": "Selected %1",
+  "controls.switchFailed": "Could not select %1",
+  "controls.runtimeNote": "Mode and TUN changes are runtime only and may reset when Mihomo restarts."
+}
