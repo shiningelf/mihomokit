@@ -32,7 +32,7 @@ The core is started with an empty provider list when necessary, so first-time se
 - **Install / repair mihomoctl and bar integration** installs the CLI and selects the available Omarchy or Waybar integration.
 - **Check / update components** checks the core, repository and bundled versions, managed template, Geo data files, CLI, plugin, and API. Individual updates preserve the active config by default.
 - **Reset Dashboard / API password** validates and reloads the changed config, then synchronizes the CLI credential.
-- **Uninstall Mihomo** removes the package, `/etc/mihomo` configuration/data, and systemd overrides after confirmation. The MihomoKit project checkout remains available.
+- **Uninstall Mihomo** removes the package, `/etc/mihomo` configuration/data, and systemd overrides after confirmation. Encrypted subscriptions in `~/.config/mihomokit/` remain for reinstall.
 
 ## Updates
 
@@ -44,9 +44,11 @@ GeoIP / GeoSite updates are requested from the running Mihomo API using the conf
 
 The API secret is stored in `/etc/mihomo/kit/api-secret` with root-only permissions. MihomoKit writes the same secret to `~/.config/mihomoctl/config` with mode `600` inside a mode `700` directory. The Dashboard and CLI therefore use one password. Password input is hidden and is not part of shell history.
 
+Subscription URLs are stored separately at `~/.config/mihomokit/subscriptions.cred`, encrypted with the local systemd credential key. MihomoKit migrates old `subscriptions.tsv` entries, verifies the encrypted copy, then removes the plaintext store. The persistent `/etc/mihomo/config.yaml` has URL placeholders only; the URL-bearing runtime config is generated under `/run/mihomokit/` and removed when the service stops. The encrypted subscription file survives Mihomo uninstall/reinstall on the same OS installation. Reinstalling the operating system requires preserving `/var/lib/systemd/credentials.secret` as well, or the subscriptions must be entered again.
+
 ## Desktop integration
 
-On Omarchy, MihomoKit installs `integrations/omarchy/user.mihomo` as a native Quickshell widget and enables it on the right side of the bar. The widget displays the selected node, mode, and TUN state. Its card supports manual node selection grouped by subscription in an accordion: the selected node's subscription opens by default, and other subscriptions stay folded until opened. When option 4 updates changed plugin files, MihomoKit backs up the existing copy and restarts Omarchy Shell to apply the update.
+On Omarchy, MihomoKit installs `integrations/omarchy/user.mihomo` as a native Quickshell widget and enables it on the right side of the bar. The widget displays the selected node, mode, and TUN state. Its card supports manual node selection grouped by subscription in an accordion: the selected node's subscription opens by default, and other subscriptions stay folded until opened. Plugin files are tracked in Git and replaced from the project without creating local backup copies; changed files trigger an Omarchy Shell restart to apply the update.
 
 When Waybar is detected, MihomoKit copies a sample config and stylesheet to `~/.config/mihomokit/waybar`. It does not rewrite the user's Waybar config. Merge the sample module into the active config and add `custom/mihomo` to a module list. The selector uses wofi or rofi if installed, then falls back to a supported terminal with fzf. Other desktop panel integrations are not currently provided, while the CLI remains usable.
 
@@ -77,5 +79,5 @@ packages/             bundled Arch x86_64 Mihomo package
 resources/             bundled GeoIP and GeoSite data
 integrations/omarchy/ native Omarchy plugin
 integrations/waybar/  generic Waybar snippet and stylesheet
-scripts/              bundled-core updater
+scripts/              runtime config renderer and bundled-core updater
 ```

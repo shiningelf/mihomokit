@@ -11,20 +11,180 @@ CONFIG_DIR=/etc/mihomo
 KIT_STATE="$CONFIG_DIR/kit"
 CONFIG="$CONFIG_DIR/config.yaml"
 BASE_CONFIG="$KIT_STATE/config.base.yaml"
-SUBSCRIPTIONS="$KIT_STATE/subscriptions.tsv"
+SUBSCRIPTIONS_CREDENTIAL="$KIT_STATE/subscriptions.cred"
+LEGACY_SUBSCRIPTIONS="$KIT_STATE/subscriptions.tsv"
+TARGET_USER="${MIHOMOKIT_TARGET_USER:-${SUDO_USER:-root}}"
+TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+[[ -n $TARGET_HOME ]] || TARGET_HOME=/root
+USER_KIT_STATE="$TARGET_HOME/.config/mihomokit"
+USER_SUBSCRIPTIONS_CREDENTIAL="$USER_KIT_STATE/subscriptions.cred"
+RUNTIME_DIR=/run/mihomokit
+SUBSCRIPTIONS="$RUNTIME_DIR/subscriptions.tsv"
 API_SECRET_FILE="$KIT_STATE/api-secret"
 GROUP=PROXY
-TARGET_USER="${MIHOMOKIT_TARGET_USER:-${SUDO_USER:-}}"
-TARGET_HOME=""
-if [[ -n $TARGET_USER ]]; then TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6); fi
+trap 'rm -f "$SUBSCRIPTIONS"' EXIT
 
 die() { printf 'Error: %s\n' "$*" >&2; }
-ensure_state() {
-  install -d -m 700 "$KIT_STATE" "$CONFIG_DIR/providers"
-  [[ -e $SUBSCRIPTIONS ]] || install -m 600 /dev/null "$SUBSCRIPTIONS"
+
+ensure_credential_key() {
+  command -v systemd-creds >/dev/null || { die 'systemd-creds is required to encrypt subscription URLs.'; return 1; }
+  systemd-creds setup >/dev/null || { die 'Could not initialize systemd credential encryption.'; return 1; }
 }
 
-is_managed() { [[ -f $BASE_CONFIG && -f $SUBSCRIPTIONS && -s $API_SECRET_FILE ]]; }
+encrypt_private_file() {
+  local source=$1 destination=$2 name=$3 temp
+  ensure_credential_key || return 1
+  install -d -m 700 "$(dirname -- "$destination")"
+  temp=$(mktemp "$(dirname -- "$destination")/.mihomokit-cred.XXXXXX")
+  if ! systemd-creds --name="$name" --with-key=auto encrypt "$source" "$temp"; then
+    rm -f "$temp"
+    die 'Could not encrypt a private MihomoKit file.'
+    return 1
+  fi
+  chmod 600 "$temp"
+  if [[ $TARGET_USER != root ]]; then chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$temp"; fi
+  mv -f "$temp" "$destination"
+}
+
+archive_private_file() {
+  local source=$1 base destination verify
+  [[ -f $source ]] || return 0
+  install -d -m 700 "$USER_KIT_STATE/archives"
+  if [[ $TARGET_USER != root ]]; then chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$USER_KIT_STATE/archives"; fi
+  chmod 700 "$USER_KIT_STATE/archives"
+  base=$(basename -- "$source")
+  destination="$USER_KIT_STATE/archives/$base.cred"
+  [[ ! -e $destination ]] || destination="$USER_KIT_STATE/archives/$base.$(date +%Y%m%d-%H%M%S).cred"
+  encrypt_private_file "$source" "$destination" mihomokit-archive || return 1
+  verify=$(mktemp "$RUNTIME_DIR/archive-verify.XXXXXX")
+  if ! systemd-creds --name=mihomokit-archive decrypt "$destination" "$verify" || ! cmp -s "$source" "$verify"; then
+    rm -f "$verify" "$destination"
+    die "Could not verify encrypted archive for $(basename -- "$source")."
+    return 1
+  fi
+  rm -f "$verify"
+  printf 'Encrypted private config archive: %s\n' "$destination"
+}
+
+sanitize_persistent_config() {
+  local temp
+  [[ -f $CONFIG ]] || return 0
+  if grep -Eq '^proxy-providers:.*(https?://|"url")|^[[:space:]]+url:[[:space:]]*https?://' "$CONFIG"; then
+    archive_private_file "$CONFIG" || return 1
+  fi
+  temp=$(mktemp "$RUNTIME_DIR/config-template.XXXXXX")
+  awk '
+    skip_provider_map {
+      if ($0 ~ /^[[:space:]]/ || $0 ~ /^[[:space:]]*($|#)/) next
+      skip_provider_map = 0
+    }
+    /^proxy-providers:/ {
+      print "proxy-providers: __MIHOMO_KIT_PROVIDERS__"
+      if ($0 ~ /^proxy-providers:[[:space:]]*$/) skip_provider_map = 1
+      next
+    }
+    /^secret:[[:space:]]*/ { print "secret: __MIHOMO_KIT_SECRET__"; next }
+    { print }
+  ' "$CONFIG" > "$temp"
+  chmod 600 "$temp"
+  mv -f "$temp" "$CONFIG"
+}
+
+migrate_config_backups() {
+  local path
+  shopt -s nullglob
+  for path in "$CONFIG_DIR"/config.yaml.pre-kit*; do
+    [[ -f $path ]] || continue
+    archive_private_file "$path" || return 1
+    rm -f -- "$path"
+  done
+  shopt -u nullglob
+}
+
+ensure_state() {
+  local legacy_plain migrated=false verify inline_providers
+  install -d -m 700 "$KIT_STATE" "$CONFIG_DIR/providers" "$RUNTIME_DIR" "$USER_KIT_STATE"
+  if [[ $TARGET_USER != root ]]; then chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$USER_KIT_STATE"; fi
+  chmod 700 "$USER_KIT_STATE"
+
+  if [[ ! -s $USER_SUBSCRIPTIONS_CREDENTIAL ]]; then
+    legacy_plain=$(mktemp "$RUNTIME_DIR/subscriptions-migrate.XXXXXX")
+    if [[ -s $LEGACY_SUBSCRIPTIONS ]]; then
+      cp -- "$LEGACY_SUBSCRIPTIONS" "$legacy_plain"
+      migrated=true
+    elif [[ -f $BASE_CONFIG && -f $CONFIG ]]; then
+      inline_providers=$(sed -n 's/^proxy-providers:[[:space:]]*//p' "$CONFIG" | head -n 1)
+      if [[ -n $inline_providers ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<< "$inline_providers"; then
+        jq -r 'to_entries[] | select(.value.url? != null) | [.key, .value.url] | @tsv' <<< "$inline_providers" > "$legacy_plain"
+      fi
+    fi
+    chmod 600 "$legacy_plain"
+    encrypt_private_file "$legacy_plain" "$USER_SUBSCRIPTIONS_CREDENTIAL" mihomokit-subscriptions || { rm -f "$legacy_plain"; return 1; }
+    verify=$(mktemp "$RUNTIME_DIR/subscriptions-verify.XXXXXX")
+    if ! systemd-creds --name=mihomokit-subscriptions decrypt "$USER_SUBSCRIPTIONS_CREDENTIAL" "$verify" || ! cmp -s "$legacy_plain" "$verify"; then
+      rm -f "$legacy_plain" "$verify" "$USER_SUBSCRIPTIONS_CREDENTIAL"
+      die 'Encrypted subscription migration did not verify; the existing plaintext source was kept.'
+      return 1
+    fi
+    rm -f "$legacy_plain" "$verify"
+    if [[ $migrated == true ]]; then rm -f "$LEGACY_SUBSCRIPTIONS"; fi
+  fi
+  chmod 600 "$USER_SUBSCRIPTIONS_CREDENTIAL"
+  if [[ $TARGET_USER != root ]]; then chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$USER_SUBSCRIPTIONS_CREDENTIAL"; fi
+
+  if [[ -f $LEGACY_SUBSCRIPTIONS ]]; then
+    archive_private_file "$LEGACY_SUBSCRIPTIONS" || return 1
+    rm -f -- "$LEGACY_SUBSCRIPTIONS"
+  fi
+  if [[ -e $SUBSCRIPTIONS_CREDENTIAL && ! -L $SUBSCRIPTIONS_CREDENTIAL ]]; then
+    archive_private_file "$SUBSCRIPTIONS_CREDENTIAL" || return 1
+    rm -f -- "$SUBSCRIPTIONS_CREDENTIAL"
+  fi
+  ln -sfn "$USER_SUBSCRIPTIONS_CREDENTIAL" "$SUBSCRIPTIONS_CREDENTIAL"
+  chmod 700 "$KIT_STATE"
+  if [[ -f $BASE_CONFIG ]]; then
+    sanitize_persistent_config || return 1
+    migrate_config_backups
+  fi
+}
+
+load_subscriptions() {
+  ensure_state || return 1
+  systemd-creds --name=mihomokit-subscriptions decrypt "$SUBSCRIPTIONS_CREDENTIAL" "$SUBSCRIPTIONS" || {
+    die 'Could not decrypt the saved subscriptions.'
+    return 1
+  }
+  chmod 600 "$SUBSCRIPTIONS"
+}
+
+save_subscriptions() {
+  encrypt_private_file "$SUBSCRIPTIONS" "$USER_SUBSCRIPTIONS_CREDENTIAL" mihomokit-subscriptions
+}
+
+ensure_runtime_support() {
+  local dropin=/etc/systemd/system/mihomo.service.d/90-mihomokit-runtime.conf temp
+  install -d -m 755 /usr/lib/mihomokit /etc/systemd/system/mihomo.service.d
+  install -m 755 "$KIT_DIR/scripts/prepare-config" /usr/lib/mihomokit/prepare-config
+  temp=$(mktemp /etc/systemd/system/mihomo.service.d/mihomokit.XXXXXX)
+  cat > "$temp" <<'EOF'
+[Service]
+RuntimeDirectory=mihomokit
+RuntimeDirectoryMode=0700
+ExecStartPre=
+ExecStartPre=/usr/lib/mihomokit/prepare-config
+ExecStart=
+ExecStart=/usr/bin/mihomo -d /etc/mihomo -f /run/mihomokit/config.yaml
+ExecStopPost=/usr/bin/rm -f /run/mihomokit/config.yaml
+EOF
+  chmod 644 "$temp"
+  if [[ ! -f $dropin ]] || ! cmp -s "$temp" "$dropin"; then
+    install -m 644 "$temp" "$dropin"
+    systemctl daemon-reload
+  fi
+  rm -f "$temp"
+}
+
+is_managed() { [[ -f $BASE_CONFIG && -s $API_SECRET_FILE && ( -s $USER_SUBSCRIPTIONS_CREDENTIAL || -e $LEGACY_SUBSCRIPTIONS ) ]]; }
 
 read_secret() {
   local first second
@@ -51,53 +211,17 @@ generate_secret() {
 }
 
 render_config() {
-  local rows names providers secret_json temp name url line source found_secret=false found_providers=false found_names=false in_proxy_group=false
-  [[ -r $BASE_CONFIG && -s $API_SECRET_FILE ]] || { die 'Managed template or API secret is missing; config was not changed.'; return 1; }
-  rows=$(mktemp)
-  while IFS=$'\t' read -r name url || [[ -n ${name:-}${url:-} ]]; do
-    [[ -n ${name:-} ]] || continue
-    [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || { rm -f "$rows"; die "Invalid provider name in private state: $name"; return 1; }
-    jq -nc --arg name "$name" --arg url "$url" \
-      '{name:$name, provider:{type:"http",url:$url,path:("./providers/"+$name+".yaml"),interval:3600,"health-check":{enable:true,interval:300,url:"https://www.gstatic.com/generate_204"}}}' >> "$rows"
-  done < "$SUBSCRIPTIONS"
-  providers=$(jq -cs 'map({(.name):.provider}) | add // {}' "$rows") || { rm -f "$rows"; die 'Could not render providers; config was not changed.'; return 1; }
-  names=$(jq -cs '[.[].name]' "$rows") || { rm -f "$rows"; die 'Could not render provider names; config was not changed.'; return 1; }
-  rm -f "$rows"
-  secret_json=$(jq -n --arg secret "$(<"$API_SECRET_FILE")" '$secret') || { die 'Could not encode API secret; config was not changed.'; return 1; }
-  temp=$(mktemp "$CONFIG_DIR/config.yaml.XXXXXX")
-  source=$BASE_CONFIG
-  [[ -f $CONFIG ]] && source=$CONFIG
-  while IFS= read -r line || [[ -n $line ]]; do
-    case "$line" in
-      '  - name: '*)
-        [[ $line == '  - name: PROXY' ]] && in_proxy_group=true || in_proxy_group=false
-        printf '%s\n' "$line"
-        ;;
-      secret:\ *) printf 'secret: %s\n' "$secret_json"; found_secret=true ;;
-      proxy-providers:\ *) printf 'proxy-providers: %s\n' "$providers"; found_providers=true ;;
-      "    use: "*)
-        if [[ $in_proxy_group == true ]]; then
-          printf '    use: %s\n' "$names"; found_names=true
-        else
-          printf '%s\n' "$line"
-        fi ;;
-      *) printf '%s\n' "$line" ;;
-    esac
-  done < "$source" > "$temp"
-  if [[ $found_secret != true || $found_providers != true || $found_names != true || ! -s $temp ]]; then
-    rm -f "$temp"
-    die 'Managed template placeholders are missing or output is empty; config was not changed.'
-    return 1
-  fi
-  chmod 600 "$temp"
-  mv -f "$temp" "$CONFIG" || { rm -f "$temp"; die 'Could not install generated config; existing config was kept.'; return 1; }
+  ensure_runtime_support || return 1
+  ensure_state || return 1
+  "$KIT_DIR/scripts/prepare-config"
 }
 
 remove_all_mihomo() {
   local answer
   cat <<'EOF'
 This removes the Mihomo package, /etc/mihomo (config, subscriptions, provider cache,
-Geo data and UI), plus Mihomo systemd unit overrides. The offline kit files in this repo remain.
+Geo data and UI), plus Mihomo systemd unit overrides. Encrypted subscription URLs remain in
+the installing user's ~/.config/mihomokit/subscriptions.cred for the next install.
 EOF
   read -r -p 'Remove Mihomo and its configuration? [y/N]: ' answer
   if [[ $answer != [yY] ]]; then
@@ -119,6 +243,8 @@ EOF
     /etc/systemd/system/mihomo@.service \
     /etc/systemd/system/mihomo.service.d \
     /etc/systemd/system/mihomo@.service.d
+  rm -f /usr/lib/mihomokit/prepare-config
+  rmdir /usr/lib/mihomokit 2>/dev/null || true
   systemctl daemon-reload
   if [[ -e /etc/mihomo || -e /etc/systemd/system/mihomo.service || -e /etc/systemd/system/mihomo@.service || -e /etc/systemd/system/mihomo.service.d || -e /etc/systemd/system/mihomo@.service.d ]]; then
     die 'Some Mihomo configuration paths remain; inspect them manually.'
@@ -128,30 +254,29 @@ EOF
 }
 
 prompt_replace_config() {
-  local backup
   ensure_state
   if [[ ! -e $BASE_CONFIG ]]; then
     if [[ -e $CONFIG ]]; then
-      backup="$CONFIG.pre-kit.$(date +%Y%m%d-%H%M%S)"
-      cp -a "$CONFIG" "$backup"
-      chmod 600 "$backup"
-      printf 'Existing config backed up to %s; initializing the kit config.\n' "$backup"
-      rm -f "$CONFIG"
+      archive_private_file "$CONFIG" || return 1
     fi
     install -m 600 "$KIT_DIR/config/config.example.yaml" "$BASE_CONFIG"
+    install -m 600 "$BASE_CONFIG" "$CONFIG"
+  elif [[ ! -e $CONFIG ]]; then
+    install -m 600 "$BASE_CONFIG" "$CONFIG"
   fi
   [[ -s $API_SECRET_FILE ]] || generate_secret
   render_config
-  printf 'Managed config ready at %s.\n' "$CONFIG"
+  printf 'Managed config template ready. Secret subscriptions are stored encrypted in %s.\n' "$USER_SUBSCRIPTIONS_CREDENTIAL"
 }
 
 ensure_managed() {
-  if is_managed; then return 0; fi
-  prompt_replace_config
+  if ! is_managed; then prompt_replace_config || return 1; fi
+  ensure_state && load_subscriptions
 }
 
 list_subscriptions() {
   local index=0 name url
+  load_subscriptions || return 1
   if [[ ! -s $SUBSCRIPTIONS ]]; then echo 'No subscriptions configured.'; return; fi
   while IFS=$'\t' read -r name url || [[ -n ${name:-}${url:-} ]]; do
     [[ -n ${name:-} ]] || continue
@@ -169,11 +294,12 @@ add_subscription() {
   read -r -p 'Subscription URL (visible while typing): ' url
   [[ $url == https://* || $url == http://* ]] || { die 'URL must start with http:// or https://.'; return 0; }
   [[ $url != *$'\t'* && $url != *$'\n'* ]] || { die 'URL cannot contain tabs or newlines.'; return 0; }
-  temp=$(mktemp "$KIT_STATE/subscriptions.XXXXXX")
+  temp=$(mktemp "$RUNTIME_DIR/subscriptions.XXXXXX")
   awk -F '\t' -v n="$name" '$1!=n' "$SUBSCRIPTIONS" > "$temp"
   printf '%s\t%s\n' "$name" "$url" >> "$temp"
   chmod 600 "$temp"
   mv -f "$temp" "$SUBSCRIPTIONS"
+  save_subscriptions || return 1
   render_config
   validate_and_offer_reload "$name"
   echo 'Subscription saved. Mihomo fetches its nodes on startup/config reload; the installer does not send a node-switch command.'
@@ -193,10 +319,11 @@ remove_subscription() {
   if [[ -z $name ]] || ! awk -F '\t' -v n="$name" '$1==n {found=1} END {exit !found}' "$SUBSCRIPTIONS"; then
     die 'Provider not found.'; return 0
   fi
-  temp=$(mktemp "$KIT_STATE/subscriptions.XXXXXX")
+  temp=$(mktemp "$RUNTIME_DIR/subscriptions.XXXXXX")
   awk -F '\t' -v n="$name" '$1!=n' "$SUBSCRIPTIONS" > "$temp"
   chmod 600 "$temp"
   mv -f "$temp" "$SUBSCRIPTIONS"
+  save_subscriptions || return 1
   render_config
   validate_and_offer_reload
   printf 'Subscription removed: %s. The installer does not send a node-switch command.\n' "$name"
@@ -208,7 +335,7 @@ validate_and_offer_reload() {
     echo 'Config saved. Install the core before validating or applying it.'
     return 0
   fi
-  if ! /usr/bin/mihomo -t -d "$CONFIG_DIR"; then
+  if ! /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml"; then
     echo 'Config validation failed; fix it before reloading.'
     return 0
   fi
@@ -231,7 +358,7 @@ set_api_password() {
   previous=$(<"$API_SECRET_FILE")
   read_secret
   render_config
-  if [[ -x /usr/bin/mihomo ]] && ! /usr/bin/mihomo -t -d "$CONFIG_DIR"; then
+  if [[ -x /usr/bin/mihomo ]] && ! /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml"; then
     printf '%s' "$previous" > "$API_SECRET_FILE"
     render_config
     return 1
@@ -308,6 +435,8 @@ select_node() {
 
 refresh_providers() {
   local name url secret encoded
+  load_subscriptions || return 1
+  load_subscriptions || return 1
   if ! systemctl is-active --quiet mihomo.service; then
     die 'Start Mihomo before refreshing subscriptions.'
       return 0
@@ -387,8 +516,9 @@ start_service() {
   local secret
   ensure_managed
   if ! is_managed; then return 0; fi
+  ensure_runtime_support || return 1
   render_config
-  /usr/bin/mihomo -t -d "$CONFIG_DIR" || return 1
+  /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml" || return 1
   secret=$(<"$API_SECRET_FILE")
   echo 'Starting Mihomo and waiting for the local API (up to 30 seconds)...'
   systemctl enable --now mihomo.service || { die 'Mihomo could not start. Recent service logs:'; journalctl -u mihomo.service -n 30 --no-pager || true; return 1; }
@@ -441,14 +571,11 @@ download_ui() {
 }
 
 install_core() {
-  local file sha backup=''
+  local file sha
+  ensure_state || return 1
   file=$(jq -er .file "$KIT_DIR/manifest.json")
   sha=$(jq -er .sha256 "$KIT_DIR/manifest.json")
   (cd "$KIT_DIR" && printf '%s  %s\n' "$sha" "$file" | sha256sum -c -)
-  if [[ -e $CONFIG && ! -e $BASE_CONFIG ]]; then
-    backup="$CONFIG.pre-kit-package-update.$(date +%Y%m%d-%H%M%S)"
-    cp -a "$CONFIG" "$backup"
-  fi
   pacman -U "$KIT_DIR/$file"
   install -d -m 755 "$CONFIG_DIR"
   for f in GeoIP.dat GeoSite.dat; do
@@ -457,14 +584,10 @@ install_core() {
   if [[ -d $KIT_DIR/resources/ui && ! -e $CONFIG_DIR/ui ]]; then cp -a "$KIT_DIR/resources/ui" "$CONFIG_DIR/ui"; fi
   if is_managed; then
     render_config
-  elif [[ -n $backup ]]; then
-    cp -a "$backup" "$CONFIG"
-    echo "Restored the existing config; backup retained at $backup"
   else
-    rm -f "$CONFIG"
     prompt_replace_config
   fi
-  echo 'Core and bundled Geo data installed. Managed config is restored after package installation.'
+  echo 'Core and bundled Geo data installed. Encrypted subscriptions are kept in the user config directory.'
   if systemctl is-active --quiet mihomo.service; then
     read -r -p 'The service is running. Restart now to load the updated core? [y/N]: ' answer
     if [[ $answer == [yY] ]]; then
@@ -494,6 +617,7 @@ official_repo_version() {
 
 check_components() {
   local current official local_file local_version
+  ensure_state || return 1
   current=$(installed_version || true)
   official=$(official_repo_version || true)
   local_file=$(jq -er .file "$KIT_DIR/manifest.json")
@@ -513,7 +637,7 @@ check_components() {
     echo 'Managed config template: not initialized'
   fi
   if [[ -f $CONFIG && -x /usr/bin/mihomo ]]; then
-    if /usr/bin/mihomo -t -d "$CONFIG_DIR" >/dev/null 2>&1; then echo 'Active config: valid'
+    if render_config && /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml" >/dev/null 2>&1; then echo 'Runtime config: valid'
     else echo 'Active config: validation failed'; fi
   else
     echo 'Active config: missing or core is not installed'
@@ -539,6 +663,11 @@ check_components() {
 
 update_core() {
   local official current file bundle_version answer
+  if is_managed; then
+    ensure_state || return 1
+    ensure_runtime_support || return 1
+    render_config || return 1
+  fi
   official=$(official_repo_version || true)
   current=$(installed_version || true)
   if [[ -n $official ]]; then
@@ -602,7 +731,7 @@ update_template() {
     echo "Previous template saved to $backup"
   fi
   install -m 600 "$KIT_DIR/config/config.example.yaml" "$BASE_CONFIG"
-  echo 'Base template updated. The active config was not changed.'
+  echo 'Base template updated. Subscription URLs remain in the encrypted user store.'
 }
 
 updates_menu() {
@@ -630,6 +759,7 @@ updates_menu() {
 
 subscriptions_menu() {
   local action
+  ensure_state || return 1
   while :; do
     printf '\nSubscriptions\n1) Add / update subscription\n2) Remove subscription\n3) List subscriptions\n4) Refresh subscriptions now\n0) Return\n'
     read -r -p 'Choose: ' action || return 0
@@ -646,6 +776,7 @@ subscriptions_menu() {
 
 manage_menu() {
   local action secret
+  ensure_state || return 1
   while :; do
     printf '\nMihomo Management\n1) Show service and API status\n2) Select proxy node manually\n3) Change runtime mode\n4) Toggle runtime TUN\n5) Validate and reload config\n6) Start service and enable at boot\n7) Stop service\n8) Open Dashboard\n0) Return\n'
     read -r -p 'Choose: ' action || return 0
@@ -654,7 +785,7 @@ manage_menu() {
       2) select_node ;;
       3) read -r -p 'Mode (rule/global/direct): ' mode; case "$mode" in rule|global|direct) "$TARGET_HOME/.local/bin/mihomoctl" mode "$mode";; *) die 'Invalid mode.';; esac ;;
       4) read -r -p 'TUN (on/off): ' tun; case "$tun" in on|off) "$TARGET_HOME/.local/bin/mihomoctl" tun "$tun";; *) die 'Invalid TUN value.';; esac ;;
-      5) if is_managed; then render_config && /usr/bin/mihomo -t -d "$CONFIG_DIR" && { systemctl is-active --quiet mihomo.service && systemctl reload mihomo.service || true; }; else die 'Initialize a managed config first.'; fi ;;
+      5) if is_managed; then render_config && /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml" && { systemctl is-active --quiet mihomo.service && systemctl reload mihomo.service || true; }; else die 'Initialize a managed config first.'; fi ;;
       6) start_service ;;
       7) stop_mihomo_and_verify ;;
       8) download_ui ;;

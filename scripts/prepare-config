@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_DIR=/etc/mihomo
+KIT_STATE="$CONFIG_DIR/kit"
+BASE_CONFIG="$KIT_STATE/config.base.yaml"
+PERSISTENT_CONFIG="$CONFIG_DIR/config.yaml"
+API_SECRET_FILE="$KIT_STATE/api-secret"
+SUBSCRIPTIONS_CREDENTIAL="$KIT_STATE/subscriptions.cred"
+RUNTIME_DIR=/run/mihomokit
+RUNTIME_CONFIG="$RUNTIME_DIR/config.yaml"
+
+die() { printf 'mihomokit: %s\n' "$*" >&2; exit 1; }
+[[ -r $BASE_CONFIG && -r $API_SECRET_FILE && -s $API_SECRET_FILE ]] || die 'Managed template or API secret is missing.'
+[[ -r $SUBSCRIPTIONS_CREDENTIAL ]] || die 'Encrypted subscription store is missing; run MihomoKit install or subscription management.'
+command -v systemd-creds >/dev/null || die 'systemd-creds is required to decrypt subscriptions.'
+
+install -d -m 700 "$RUNTIME_DIR"
+plain=$(mktemp "$RUNTIME_DIR/subscriptions.XXXXXX")
+temp=$(mktemp "$RUNTIME_DIR/config.yaml.XXXXXX")
+trap 'rm -f "$plain" "$temp"' EXIT
+chmod 600 "$plain" "$temp"
+systemd-creds --name=mihomokit-subscriptions decrypt "$SUBSCRIPTIONS_CREDENTIAL" "$plain" || die 'Could not decrypt the subscription store.'
+
+rows=$(mktemp "$RUNTIME_DIR/providers.XXXXXX")
+trap 'rm -f "$plain" "$temp" "$rows"' EXIT
+while IFS=$'\t' read -r name url || [[ -n ${name:-}${url:-} ]]; do
+  [[ -n ${name:-} ]] || continue
+  [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || die "Invalid provider name in encrypted store: $name"
+  [[ $url == https://* || $url == http://* ]] || die "Invalid URL for provider $name."
+  [[ $url != *$'\t'* && $url != *$'\n'* ]] || die "Invalid URL for provider $name."
+  jq -nc --arg name "$name" --arg url "$url" \
+    '{name:$name, provider:{type:"http",url:$url,path:("./providers/"+$name+".yaml"),interval:3600,"health-check":{enable:true,interval:300,url:"https://www.gstatic.com/generate_204"}}}' >> "$rows"
+done < "$plain"
+providers=$(jq -cs 'map({(.name):.provider}) | add // {}' "$rows") || die 'Could not render proxy providers.'
+names=$(jq -cs '[.[].name]' "$rows") || die 'Could not render provider names.'
+secret_json=$(jq -n --arg secret "$(<"$API_SECRET_FILE")" '$secret') || die 'Could not encode API secret.'
+
+source=$BASE_CONFIG
+[[ -f $PERSISTENT_CONFIG ]] && source=$PERSISTENT_CONFIG
+found_secret=false
+found_providers=false
+found_names=false
+in_proxy_group=false
+skip_provider_map=false
+while IFS= read -r line || [[ -n $line ]]; do
+  if [[ $skip_provider_map == true ]]; then
+    if [[ $line =~ ^[[:space:]] || $line =~ ^[[:space:]]*$ ]]; then continue; fi
+    skip_provider_map=false
+  fi
+  case "$line" in
+    '  - name: '*)
+      [[ $line == '  - name: PROXY' ]] && in_proxy_group=true || in_proxy_group=false
+      printf '%s\n' "$line"
+      ;;
+    secret:\ *) printf 'secret: %s\n' "$secret_json"; found_secret=true ;;
+    proxy-providers:*)
+      printf 'proxy-providers: %s\n' "$providers"
+      found_providers=true
+      [[ $line == 'proxy-providers:' || $line == 'proxy-providers: ' ]] && skip_provider_map=true
+      ;;
+    '    use: '*)
+      if [[ $in_proxy_group == true ]]; then printf '    use: %s\n' "$names"; found_names=true
+      else printf '%s\n' "$line"; fi
+      ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$source" > "$temp"
+[[ $found_secret == true && $found_providers == true && $found_names == true && -s $temp ]] || die 'Managed template placeholders are missing; runtime config was not changed.'
+chmod 600 "$temp"
+/usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$temp" >/dev/null || die 'Generated runtime config failed Mihomo validation.'
+mv -f "$temp" "$RUNTIME_CONFIG"
+chmod 600 "$RUNTIME_CONFIG"
+trap - EXIT
+rm -f "$plain" "$rows"

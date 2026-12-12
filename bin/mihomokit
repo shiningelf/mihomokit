@@ -38,7 +38,7 @@ install_bar_integration() {
   local plugin_source="$KIT_DIR/integrations/omarchy/user.mihomo"
   local plugin_dir="$CONFIG_HOME/omarchy/plugins/user.mihomo"
   local waybar_dir="$CONFIG_HOME/mihomokit/waybar"
-  local backup answer omarchy_cmd plugin_updated=false
+  local omarchy_cmd plugin_updated=false
   omarchy_cmd=$(command -v omarchy || true)
   if [[ -z $omarchy_cmd && -x /usr/share/omarchy/bin/omarchy ]]; then
     omarchy_cmd=/usr/share/omarchy/bin/omarchy
@@ -48,11 +48,6 @@ install_bar_integration() {
     mkdir -p "$CONFIG_HOME/omarchy/plugins"
     if (( EUID == 0 )); then chown "$DESKTOP_USER":"$(id -gn "$DESKTOP_USER")" "$CONFIG_HOME/omarchy/plugins"; fi
     if [[ -d $plugin_dir ]] && ! diff -qr "$plugin_source" "$plugin_dir" >/dev/null; then
-      read -r -p 'Existing Mihomo Omarchy plugin differs. Back it up and update it? [y/N]: ' answer
-      [[ $answer == [yY] ]] || { echo 'Existing plugin kept unchanged.'; return 0; }
-      mkdir -p "$USER_HOME/.local/state/mihomokit/backups"
-      backup="$USER_HOME/.local/state/mihomokit/backups/user.mihomo.$(date +%Y%m%d-%H%M%S)"
-      cp -a "$plugin_dir" "$backup"
       rm -rf -- "$plugin_dir"
       plugin_updated=true
     fi
