@@ -3,8 +3,23 @@ set -euo pipefail
 
 KIT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 ADMIN="$KIT_DIR/lib/mihomokit-admin.sh"
-USER_HOME=${HOME:?HOME is not set}
-CONFIG_HOME=${XDG_CONFIG_HOME:-$USER_HOME/.config}
+DESKTOP_USER=${SUDO_USER:-$(id -un)}
+USER_HOME=$(getent passwd "$DESKTOP_USER" | cut -d: -f6)
+[[ -n $USER_HOME ]] || USER_HOME=${HOME:?HOME is not set}
+if [[ $DESKTOP_USER == "$(id -un)" ]]; then
+  CONFIG_HOME=${XDG_CONFIG_HOME:-$USER_HOME/.config}
+else
+  CONFIG_HOME="$USER_HOME/.config"
+fi
+
+as_desktop_user() {
+  if (( EUID == 0 )) && [[ -n ${SUDO_USER:-} ]]; then
+    sudo -u "$DESKTOP_USER" env HOME="$USER_HOME" XDG_CONFIG_HOME="$CONFIG_HOME" \
+      PATH="$PATH:/usr/share/omarchy/bin" "$@"
+  else
+    "$@"
+  fi
+}
 
 run_admin() {
   if (( EUID == 0 )); then
@@ -20,10 +35,15 @@ install_bar_integration() {
   local plugin_source="$KIT_DIR/integrations/omarchy/user.mihomo"
   local plugin_dir="$CONFIG_HOME/omarchy/plugins/user.mihomo"
   local waybar_dir="$CONFIG_HOME/mihomokit/waybar"
-  local backup answer
+  local backup answer omarchy_cmd
+  omarchy_cmd=$(command -v omarchy || true)
+  if [[ -z $omarchy_cmd && -x /usr/share/omarchy/bin/omarchy ]]; then
+    omarchy_cmd=/usr/share/omarchy/bin/omarchy
+  fi
 
-  if command -v omarchy >/dev/null 2>&1 && [[ -d $CONFIG_HOME/omarchy ]]; then
+  if [[ -x $omarchy_cmd && -d $CONFIG_HOME/omarchy ]]; then
     mkdir -p "$CONFIG_HOME/omarchy/plugins"
+    if (( EUID == 0 )); then chown "$DESKTOP_USER":"$(id -gn "$DESKTOP_USER")" "$CONFIG_HOME/omarchy/plugins"; fi
     if [[ -d $plugin_dir ]] && ! diff -qr "$plugin_source" "$plugin_dir" >/dev/null; then
       read -r -p 'Existing Mihomo Omarchy plugin differs. Back it up and update it? [y/N]: ' answer
       [[ $answer == [yY] ]] || { echo 'Existing plugin kept unchanged.'; return 0; }
@@ -33,10 +53,11 @@ install_bar_integration() {
       rm -rf -- "$plugin_dir"
     fi
     if [[ ! -d $plugin_dir ]]; then cp -a "$plugin_source" "$plugin_dir"; fi
-    omarchy plugin validate "$plugin_dir"
-    if ! omarchy-shell shell listPlugins 2>/dev/null | jq -e 'any(.[]; .id == "user.mihomo" and .enabled == true)' >/dev/null; then
-      omarchy plugin enable user.mihomo --section right || {
-        echo 'Plugin files are installed. When the Omarchy shell is running, enable it with: omarchy plugin enable user.mihomo --section right'
+    if (( EUID == 0 )); then chown -R "$DESKTOP_USER":"$(id -gn "$DESKTOP_USER")" "$plugin_dir"; fi
+    as_desktop_user "$omarchy_cmd" plugin validate "$plugin_dir"
+    if ! as_desktop_user "$omarchy_cmd" plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "user.mihomo" and .enabled == true)' >/dev/null; then
+      as_desktop_user "$omarchy_cmd" plugin enable user.mihomo --section right || {
+        echo "Plugin files are installed for $DESKTOP_USER. In that user's Omarchy session, run: omarchy plugin enable user.mihomo --section right"
         return 0
       }
     fi
