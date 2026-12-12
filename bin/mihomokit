@@ -14,7 +14,10 @@ fi
 
 as_desktop_user() {
   if (( EUID == 0 )) && [[ -n ${SUDO_USER:-} ]]; then
+    local uid
+    uid=$(id -u "$DESKTOP_USER")
     sudo -u "$DESKTOP_USER" env HOME="$USER_HOME" XDG_CONFIG_HOME="$CONFIG_HOME" \
+      XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
       PATH="$PATH:/usr/share/omarchy/bin" "$@"
   else
     "$@"
@@ -55,6 +58,7 @@ install_bar_integration() {
     if [[ ! -d $plugin_dir ]]; then cp -a "$plugin_source" "$plugin_dir"; fi
     if (( EUID == 0 )); then chown -R "$DESKTOP_USER":"$(id -gn "$DESKTOP_USER")" "$plugin_dir"; fi
     as_desktop_user "$omarchy_cmd" plugin validate "$plugin_dir"
+    as_desktop_user omarchy-shell -q shell rescanPlugins || true
     if ! as_desktop_user "$omarchy_cmd" plugin list --json 2>/dev/null | jq -e 'any(.[]; .id == "user.mihomo" and .enabled == true)' >/dev/null; then
       as_desktop_user "$omarchy_cmd" plugin enable user.mihomo --section right || {
         echo "Plugin files are installed for $DESKTOP_USER. In that user's Omarchy session, run: omarchy plugin enable user.mihomo --section right"
