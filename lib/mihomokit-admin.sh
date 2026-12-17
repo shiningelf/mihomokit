@@ -132,6 +132,26 @@ ensure_state() {
   chmod 600 "$USER_SUBSCRIPTIONS_CREDENTIAL"
   if [[ $TARGET_USER != root ]]; then chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$USER_SUBSCRIPTIONS_CREDENTIAL"; fi
 
+  # An earlier run may have created an encrypted but empty store before
+  # the legacy subscriptions were migrated. Recover those entries first.
+  if [[ -s $LEGACY_SUBSCRIPTIONS ]]; then
+    local existing
+    existing=$(mktemp "$RUNTIME_DIR/subscriptions-check.XXXXXX")
+    if ! systemd-creds --name=mihomokit-subscriptions decrypt "$USER_SUBSCRIPTIONS_CREDENTIAL" "$existing"; then
+      rm -f "$existing"
+      die 'Could not read the existing encrypted subscriptions; legacy data was kept.'
+      return 1
+    fi
+    if [[ ! -s $existing ]]; then
+      encrypt_private_file "$LEGACY_SUBSCRIPTIONS" "$USER_SUBSCRIPTIONS_CREDENTIAL" mihomokit-subscriptions || { rm -f "$existing"; return 1; }
+      if ! systemd-creds --name=mihomokit-subscriptions decrypt "$USER_SUBSCRIPTIONS_CREDENTIAL" "$existing" || ! cmp -s "$LEGACY_SUBSCRIPTIONS" "$existing"; then
+        rm -f "$existing"
+        die 'Subscription migration verification failed; legacy data was kept.'
+        return 1
+      fi
+    fi
+    rm -f "$existing"
+  fi
   if [[ -f $LEGACY_SUBSCRIPTIONS ]]; then
     archive_private_file "$LEGACY_SUBSCRIPTIONS" || return 1
     rm -f -- "$LEGACY_SUBSCRIPTIONS"
