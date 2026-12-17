@@ -7,20 +7,31 @@ BASE_CONFIG="$KIT_STATE/config.base.yaml"
 PERSISTENT_CONFIG="$CONFIG_DIR/config.yaml"
 API_SECRET_FILE="$KIT_STATE/api-secret"
 SUBSCRIPTIONS_CREDENTIAL="$KIT_STATE/subscriptions.cred"
-RUNTIME_DIR=/run/mihomokit
+RUNTIME_DIR=${MIHOMOKIT_RUNTIME_DIR:-/run/mihomokit}
 RUNTIME_CONFIG="$RUNTIME_DIR/config.yaml"
+
+# systemd provides these files to the service even when it runs as a non-root user.
+if [[ -n ${CREDENTIALS_DIRECTORY:-} ]]; then
+  BASE_CONFIG="$CREDENTIALS_DIRECTORY/kit-base"
+  PERSISTENT_CONFIG="$CREDENTIALS_DIRECTORY/kit-config"
+  API_SECRET_FILE="$CREDENTIALS_DIRECTORY/kit-secret"
+fi
 
 die() { printf 'mihomokit: %s\n' "$*" >&2; exit 1; }
 [[ -r $BASE_CONFIG && -r $API_SECRET_FILE && -s $API_SECRET_FILE ]] || die 'Managed template or API secret is missing.'
-[[ -r $SUBSCRIPTIONS_CREDENTIAL ]] || die 'Encrypted subscription store is missing; run MihomoKit install or subscription management.'
-command -v systemd-creds >/dev/null || die 'systemd-creds is required to decrypt subscriptions.'
+[[ -n ${CREDENTIALS_DIRECTORY:-} || -r $SUBSCRIPTIONS_CREDENTIAL ]] || die 'Encrypted subscription store is missing; run MihomoKit install or subscription management.'
+[[ -n ${CREDENTIALS_DIRECTORY:-} ]] || command -v systemd-creds >/dev/null || die 'systemd-creds is required to decrypt subscriptions.'
 
 install -d -m 700 "$RUNTIME_DIR"
 plain=$(mktemp "$RUNTIME_DIR/subscriptions.XXXXXX")
 temp=$(mktemp "$RUNTIME_DIR/config.yaml.XXXXXX")
 trap 'rm -f "$plain" "$temp"' EXIT
 chmod 600 "$plain" "$temp"
-systemd-creds --name=mihomokit-subscriptions decrypt "$SUBSCRIPTIONS_CREDENTIAL" "$plain" || die 'Could not decrypt the subscription store.'
+if [[ -n ${CREDENTIALS_DIRECTORY:-} ]]; then
+  cat "$CREDENTIALS_DIRECTORY/mihomokit-subscriptions" > "$plain"
+else
+  systemd-creds --name=mihomokit-subscriptions decrypt "$SUBSCRIPTIONS_CREDENTIAL" "$plain" || die 'Could not decrypt the subscription store.'
+fi
 
 rows=$(mktemp "$RUNTIME_DIR/providers.XXXXXX")
 trap 'rm -f "$plain" "$temp" "$rows"' EXIT

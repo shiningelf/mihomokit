@@ -18,11 +18,11 @@ TARGET_HOME=$(getent passwd "$TARGET_USER" | cut -d: -f6)
 [[ -n $TARGET_HOME ]] || TARGET_HOME=/root
 USER_KIT_STATE="$TARGET_HOME/.config/mihomokit"
 USER_SUBSCRIPTIONS_CREDENTIAL="$USER_KIT_STATE/subscriptions.cred"
-RUNTIME_DIR=/run/mihomokit
+RUNTIME_DIR=/run/mihomokit-admin
 SUBSCRIPTIONS="$RUNTIME_DIR/subscriptions.tsv"
 API_SECRET_FILE="$KIT_STATE/api-secret"
 GROUP=PROXY
-trap 'rm -f "$SUBSCRIPTIONS"' EXIT
+trap 'rm -f "$SUBSCRIPTIONS" "$RUNTIME_DIR/config.yaml"' EXIT
 
 die() { printf 'Error: %s\n' "$*" >&2; }
 
@@ -170,6 +170,10 @@ ensure_runtime_support() {
 [Service]
 RuntimeDirectory=mihomokit
 RuntimeDirectoryMode=0700
+LoadCredential=kit-base:/etc/mihomo/kit/config.base.yaml
+LoadCredential=kit-config:/etc/mihomo/config.yaml
+LoadCredential=kit-secret:/etc/mihomo/kit/api-secret
+LoadCredentialEncrypted=mihomokit-subscriptions:/etc/mihomo/kit/subscriptions.cred
 ExecStartPre=
 ExecStartPre=/usr/lib/mihomokit/prepare-config
 ExecStart=
@@ -213,7 +217,7 @@ generate_secret() {
 render_config() {
   ensure_runtime_support || return 1
   ensure_state || return 1
-  "$KIT_DIR/scripts/prepare-config"
+  MIHOMOKIT_RUNTIME_DIR="$RUNTIME_DIR" "$KIT_DIR/scripts/prepare-config"
 }
 
 remove_all_mihomo() {
@@ -340,10 +344,10 @@ validate_and_offer_reload() {
     return 0
   fi
   if systemctl is-active --quiet mihomo.service; then
-    if systemctl reload mihomo.service; then
-      echo 'Config reload requested.'
+    if systemctl restart mihomo.service; then
+      echo 'Mihomo restarted with the updated config.'
     else
-      die 'Config saved, but reload failed; inspect journalctl -u mihomo.'
+      die 'Config saved, but restart failed; inspect journalctl -u mihomo.'
       return 1
     fi
   else
@@ -364,10 +368,10 @@ set_api_password() {
     return 1
   fi
   if systemctl is-active --quiet mihomo.service; then
-    if ! systemctl reload mihomo.service; then
+    if ! systemctl restart mihomo.service; then
       printf '%s' "$previous" > "$API_SECRET_FILE"
       render_config
-      die 'Reload failed; the previous password was restored.'
+      die 'Restart failed; the previous password was restored on disk.'
       return 1
     fi
   fi
@@ -785,7 +789,7 @@ manage_menu() {
       2) select_node ;;
       3) read -r -p 'Mode (rule/global/direct): ' mode; case "$mode" in rule|global|direct) "$TARGET_HOME/.local/bin/mihomoctl" mode "$mode";; *) die 'Invalid mode.';; esac ;;
       4) read -r -p 'TUN (on/off): ' tun; case "$tun" in on|off) "$TARGET_HOME/.local/bin/mihomoctl" tun "$tun";; *) die 'Invalid TUN value.';; esac ;;
-      5) if is_managed; then render_config && /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml" && { systemctl is-active --quiet mihomo.service && systemctl reload mihomo.service || true; }; else die 'Initialize a managed config first.'; fi ;;
+      5) if is_managed; then render_config && /usr/bin/mihomo -t -d "$CONFIG_DIR" -f "$RUNTIME_DIR/config.yaml" && { systemctl is-active --quiet mihomo.service && systemctl restart mihomo.service || true; }; else die 'Initialize a managed config first.'; fi ;;
       6) start_service ;;
       7) stop_mihomo_and_verify ;;
       8) download_ui ;;
