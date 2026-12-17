@@ -104,6 +104,12 @@ migrate_config_backups() {
 ensure_state() {
   local legacy_plain migrated=false verify inline_providers
   install -d -m 700 "$KIT_STATE" "$CONFIG_DIR/providers" "$RUNTIME_DIR" "$USER_KIT_STATE"
+  # The core writes downloaded provider caches as its systemd service user.
+  local service_user
+  service_user=$(systemctl show mihomo.service -p User --value 2>/dev/null || true)
+  if [[ -n $service_user && $service_user != root ]] && id "$service_user" >/dev/null 2>&1; then
+    chown -R -P -h "$service_user:$(id -gn "$service_user")" "$CONFIG_DIR/providers"
+  fi
   if [[ $TARGET_USER != root ]]; then chown "$TARGET_USER:$(id -gn "$TARGET_USER")" "$USER_KIT_STATE"; fi
   chmod 700 "$USER_KIT_STATE"
 
