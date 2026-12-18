@@ -47,7 +47,10 @@ install_bar_integration() {
 
   if [[ -x $omarchy_cmd && -d $CONFIG_HOME/omarchy ]]; then
     omarchy_path=${OMARCHY_PATH:-}
-    if [[ ! -d $omarchy_path/shell/plugins ]]; then
+    if [[ -z $omarchy_path || ! -d $omarchy_path/shell/plugins ]] && [[ -d /usr/share/omarchy/shell/plugins ]]; then
+      omarchy_path=/usr/share/omarchy
+    fi
+    if [[ -z $omarchy_path || ! -d $omarchy_path/shell/plugins ]]; then
       omarchy_path=$(dirname "$(dirname "$(readlink -f "$omarchy_cmd")")")
     fi
     if [[ ! -d $omarchy_path/shell/plugins ]]; then

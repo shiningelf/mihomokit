@@ -165,7 +165,7 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: root.online
-      ? "󰓅 " + root.node + " · " + root.mode + " · TUN " + (root.tunEnabled ? "on" : "off")
+      ? root.node
       : "󰓅 Mihomo"
     active: false
     tooltipText: root.online
