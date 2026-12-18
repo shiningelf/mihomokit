@@ -72,8 +72,7 @@ waybar_json() {
   mode=$(jq -r '.mode // "unknown"' <<<"$c")
   tun=$(jq -r 'if .tun.enable == true then "on" else "off" end' <<<"$c")
   delay=$(jq -r --arg g "$GROUP" '.proxies[$g].history[-1].delay // empty' <<<"$p")
-  text="󰓅 $node · $mode · TUN $tun"
-  [[ -n "$delay" ]] && text+=" · ${delay}ms"
+  text=$node
   tooltip=$(jq -nr --arg n "$node" --arg m "$mode" --arg t "$tun" --arg d "$delay" '"Node: \($n)\nMode: \($m)\nTUN: \($t)" + (if $d == "" then "" else "\nLatency: \($d) ms" end)')
   class="mihomo-$tun"
   jq -cn --arg text "$text" --arg tooltip "$tooltip" --arg class "$class" '{text:$text,tooltip:$tooltip,class:$class}'
