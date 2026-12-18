@@ -17,10 +17,11 @@ as_desktop_user() {
     local uid
     uid=$(id -u "$DESKTOP_USER")
     sudo -u "$DESKTOP_USER" env HOME="$USER_HOME" XDG_CONFIG_HOME="$CONFIG_HOME" \
+      OMARCHY_PATH="${omarchy_path:-${OMARCHY_PATH:-}}" \
       XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
       PATH="$PATH:/usr/share/omarchy/bin" "$@"
   else
-    "$@"
+    env OMARCHY_PATH="${omarchy_path:-${OMARCHY_PATH:-}}" PATH="$PATH:/usr/share/omarchy/bin" "$@"
   fi
 }
 
@@ -38,13 +39,21 @@ install_bar_integration() {
   local plugin_source="$KIT_DIR/integrations/omarchy/user.mihomo"
   local plugin_dir="$CONFIG_HOME/omarchy/plugins/user.mihomo"
   local waybar_dir="$CONFIG_HOME/mihomokit/waybar"
-  local omarchy_cmd plugin_updated=false
+  local omarchy_cmd omarchy_path plugin_updated=false
   omarchy_cmd=$(command -v omarchy || true)
   if [[ -z $omarchy_cmd && -x /usr/share/omarchy/bin/omarchy ]]; then
     omarchy_cmd=/usr/share/omarchy/bin/omarchy
   fi
 
   if [[ -x $omarchy_cmd && -d $CONFIG_HOME/omarchy ]]; then
+    omarchy_path=${OMARCHY_PATH:-}
+    if [[ ! -d $omarchy_path/shell/plugins ]]; then
+      omarchy_path=$(dirname "$(dirname "$(readlink -f "$omarchy_cmd")")")
+    fi
+    if [[ ! -d $omarchy_path/shell/plugins ]]; then
+      die 'Cannot locate the Omarchy shell plugins directory.'
+      return 1
+    fi
     mkdir -p "$CONFIG_HOME/omarchy/plugins"
     if (( EUID == 0 )); then chown "$DESKTOP_USER":"$(id -gn "$DESKTOP_USER")" "$CONFIG_HOME/omarchy/plugins"; fi
     if [[ -d $plugin_dir ]] && ! diff -qr "$plugin_source" "$plugin_dir" >/dev/null; then
